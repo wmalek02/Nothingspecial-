@@ -18,6 +18,8 @@ write_files:
       $Gateway = '${ais_gateway}'
       $Cidr = '${ais_cidr}'
       $RetryTask = 'AIS-Routes-Retry'
+      # Comma-separated list from Terraform, e.g. "159.50.1.6,159.50.1.7"
+      $DnsServers = @('${dns_servers}' -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
       function Write-AisLog([string]$Message) {
         Add-Content -Path $LogPath -Value ('{0} AIS: {1}' -f (Get-Date -Format T), $Message)
@@ -60,6 +62,17 @@ write_files:
 
         $IfIndex = $Addresses[0].InterfaceIndex
         Write-AisLog "Using $($Addresses[0].InterfaceAlias) (ifIndex=$IfIndex, IP=$($Addresses[0].IPAddress))"
+
+        # Force the corporate DNS servers on the AIS NIC. At first boot this NIC may
+        # still hold the VPC resolvers (161.26.0.x) handed out by DHCP, which cannot
+        # resolve the internal zones. The runcmd DNS step only covers NICs that
+        # already exist when it runs, so it is repeated here, once the NIC is up.
+        # Done before the routes so a route error cannot prevent it.
+        if ($DnsServers.Count -gt 0) {
+          Set-DnsClientServerAddress -InterfaceIndex $IfIndex -ServerAddresses $DnsServers
+          Clear-DnsClientCache
+          Write-AisLog "DNS servers on ifIndex=$IfIndex set to $($DnsServers -join ', ')"
+        }
 
         # Keep the primary NIC's default gateway. The AIS gateway is a next hop
         # only for the explicitly listed destination networks.
@@ -173,13 +186,13 @@ runcmd:
   - 'echo "Changing administrator password......" >> c:/cloud-init.log'
   - 'net user administrator ${root_password} >> c:/cloud-init.log'
   - 'echo "Set dns (${dns_servers}) on network interface" >> c:/cloud-init.log'
-  - 'powershell.exe -inputformat none -noprofile -Command "Get-NetAdapter | Where-Object {$_.Name -like "*Ethernet*"} | Set-DnsClientServerAddress -ServerAddresses ${dns_servers}" >> c:/cloud-init.log'
+  - 'powershell.exe -inputformat none -noprofile -Command "Get-NetAdapter | Where-Object {$_.Name -like ''*Ethernet*''} | Set-DnsClientServerAddress -ServerAddresses ${dns_servers}" >> c:/cloud-init.log'
   - 'net stop sshd >> c:/cloud-init.log'
   - 'reg add "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\sshd" /v ObjectName /d "LocalSystem" /f >> c:/cloud-init.log'
   - 'net start sshd >> c:/cloud-init.log'
   - 'reg add "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-TCP" /v UserAuthentication /t REG_DWORD /d "0" /f'
   - 'echo "Rename computer" >> c:/cloud-init.log'
-  - 'powershell.exe -inputformat none -noprofile - Command "Rename-Computer -NewName ${hostname} -confirm:$false"  >> c:/cloud-init.log'
+  - 'powershell.exe -inputformat none -noprofile -Command "Rename-Computer -NewName ${hostname} -confirm:$false"  >> c:/cloud-init.log'
   - 'echo "Set Search List" >> c:/cloud-init.log'
   - 'powershell.exe -inputformat none -noprofile -Command "Set-DnsClientGlobalSetting -SuffixSearchList @("apps.tech.net.intra","tech.net.intra","fr.net.intra","net.intra","fr.xcd.net.intra")"'
   - 'tzutil /s "Romance Standard Time"'
